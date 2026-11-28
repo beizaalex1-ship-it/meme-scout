@@ -217,17 +217,11 @@ async function analyzeToken(mint: string, pair: DexPair, mintRes: MintResult, ma
 
 
   try {
-    const t = pair.txns ?? {};
     const market = analyzeMarket({
       dexId: pair.dexId,
-      marketCapUsd: pair.marketCap ?? pair.fdv ?? null,
-      volumeM5: pair.volume?.["m5"] ?? 0,
-      volumeH1: pair.volume?.["h1"] ?? 0,
-      buysM5: t["m5"]?.buys ?? 0,
-      sellsM5: t["m5"]?.sells ?? 0,
-      buysH1: t["h1"]?.buys ?? 0,
-      sellsH1: t["h1"]?.sells ?? 0,
-      priceChangeH1: pair.priceChange?.["h1"] ?? null,
+      marketCapUsd: marketData.marketCapUsd.value,
+      bondingCurvePct: marketData.bondingCurvePct.value,
+      activity: marketData.activity,
     });
     const security = mintRes.ok
       ? analyzeSecurity({ ...mintRes.info, dexId: pair.dexId }, pair.dexId)
@@ -267,7 +261,6 @@ async function analyzeToken(mint: string, pair: DexPair, mintRes: MintResult, ma
       socials: pair.info?.socials?.map((s) => `${s.type}: ${s.url}`) ?? [],
     };
     // Keep 5-minute sampled activity separate from hour totals; no invented hour volume.
-    market.bondingCurvePct = marketData.bondingCurvePct.value ?? market.bondingCurvePct;
     const earlySignals = computeEarlySignals({
       activity: marketData.activity,
       bondingCurvePct: marketData.bondingCurvePct.value,

@@ -9,7 +9,7 @@
 - [x] Wallet Investigator forensics: creator, history, early buyers, funding, snipers, bundles
 - [x] Helius credit tracking + adjustable coins-per-scan cap
 - [x] Frozen predictions + outcome tracking (5m/15m/30m/60m/24h)
-- [ ] Step 2: time-based market features
+- [x] Step 2: time-based market features — Market Analyst rebuilt on the 5-minute on-chain window (fixes curve coins always flagged "Dead launch" from missing hour data)
 - [ ] Step 3: Chief/scoring upgrades (confidence separate from score)
 - [x] Step 4: evaluation report — simulated profit report (fees, network fee, curve price impact, late entry, TP/SL compare) on the dashboard; not run on live data from this session
 - [x] Helius discovery fallback for GeckoTerminal failures
