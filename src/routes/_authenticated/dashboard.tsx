@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { getDashboard, resumeScanner, scanNow, sendTestAlert, setMaxCoins, setHeliusLimits } from "@/lib/scanner/scanner.functions";
 import { useServerFn } from "@tanstack/react-start";
 import { supabase } from "@/integrations/supabase/client";
+import { ProfitReportPanel } from "@/components/ProfitReport";
 
 const dashboardQuery = queryOptions({
   queryKey: ["dashboard"],
@@ -150,6 +151,8 @@ function Dashboard() {
           budget={data.state?.helius_monthly_budget ?? 1_000_000}
           maxTx={data.state?.helius_discovery_max_tx ?? 30}
         />
+
+        <ProfitReportPanel />
 
         <OutcomePanel predictions={data.predictions ?? []} />
 
