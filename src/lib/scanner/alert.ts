@@ -11,6 +11,8 @@ export type AlertInput = {
   bullets: string[];
   takeaway: string;
   decision?: { decision: "PURSUE" | "WATCH" | "AVOID"; reasoning: string };
+  /** scored by on-chain rules only (no AI research) */
+  rulesOnly?: boolean;
   marketCapUsd: number | null;
   security?: "PASS" | "FAIL" | "UNVERIFIED";
   holdersVerified?: boolean;
@@ -56,7 +58,7 @@ export function formatAlert(a: AlertInput, test = false) {
     test ? "🧪 <b>TEST ALERT — sample data</b>\n" : "",
     `🚨 <b>${e(a.name)}</b> ($${e(a.symbol)})`,
     `<b>CA:</b> <code>${e(a.mint)}</code>`,
-    `<b>Opportunity Score:</b> ${a.score}/100  •  <b>MC:</b> ${mc}`,
+    `<b>Opportunity Score:</b> ${a.score}/100${a.rulesOnly ? " (rules-only, no AI)" : ""}  •  <b>MC:</b> ${mc}`,
     a.security
       ? `🛡 <b>Security:</b> ${a.security === "PASS" ? "PASS (on-chain verified)" : a.security === "UNVERIFIED" ? "⚠️ UNVERIFIED — checks could not be completed" : "FAIL"}  •  <b>Holders:</b> ${a.holdersVerified ? "verified" : "⚠️ unverified"}`
       : "",

@@ -1,7 +1,8 @@
 import type { Json } from "@/integrations/supabase/types";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { formatAlert } from "./alert";
-import { AiGatewayError, runAiAgents } from "./ai.server";
+import { AiGatewayError, runAiAgents, type AiReport } from "./ai.server";
+import { rulesOnlyReport, type RulesReport } from "./rules-score";
 import { alignScoreWithDecision, isAiAccountError } from "./ai-errors";
 import { resetRpcUsage, rpcUsage, rpcBudget, setRpcBudget, fetchHolderPcts, type MintResult, fetchPairs, type DexPair, fetchDexPaid } from "./data.server";
 import {
@@ -28,6 +29,19 @@ import { computeEarlySignals } from "./signals";
 
 export const DEFAULT_MAX_COINS_PER_RUN = 3;
 
+/**
+ * Why AI research is unavailable for the rest of this scan (null = try AI). Set once per scan on an
+ * account error (no key, no credit) so later coins skip the doomed call and use rules-only research.
+ */
+let aiUnavailableReason: string | null = null;
+let rulesOnlyCount = 0;
+
+function initialAiMode(): string | null {
+  if ((process.env["AI_MODE"] ?? "").toLowerCase() === "rules") return "AI_MODE=rules";
+  if (!process.env["ANTHROPIC_API_KEY"]) return "ANTHROPIC_API_KEY not configured";
+  return null;
+}
+
 export async function runScan(): Promise<string> {
   const db = supabaseAdmin;
   const { data: state } = await db.from("scanner_state").select("*").eq("id", 1).single();
@@ -41,6 +55,8 @@ export async function runScan(): Promise<string> {
   const opt = { earlyRejected: 0, skippedUnverified: 0, holderRejected: 0 };
   const maxCoins = Math.min(10, Math.max(1, state?.max_coins_per_run ?? DEFAULT_MAX_COINS_PER_RUN));
   resetRpcUsage();
+  aiUnavailableReason = initialAiMode();
+  rulesOnlyCount = 0;
   let disc: DiscoveryResult | null = null;
   let budgetNote = "";
   try {
@@ -169,14 +185,10 @@ export async function runScan(): Promise<string> {
       }
       const outcome = await analyzeToken(c.mint, pair, c.mintRes, md, !!c.oc?.curve && !c.oc.curve.complete, c.description);
       if (outcome === "holder_rejected") opt.holderRejected++;
-      if (outcome === "paused") {
-        summary = "Paused after AI access error";
-        return summary;
-      }
       if (outcome === "alerted") alerted++;
       if (outcome === "rejected" || outcome === "holder_rejected") rejected++;
     }
-    summary = `[${disc.provider}${disc.provider === "helius" ? `: ${disc.retrieved} launches read, ${disc.credits} credits` : ""}] Found ${found.length}, new ${fresh.length}, analyzed ${candidates.length}, rejected ${rejected + opt.earlyRejected}, alerted ${alerted}, skipped unverified ${opt.skippedUnverified}${marketFailed ? ` — indexed market unavailable; on-chain fallback attempted` : ""}${budgetNote ? ` — ${budgetNote}` : ""}${rpcBudget.skipped ? ` — ${rpcBudget.skipped} Helius checks skipped (budget), marked UNVERIFIED` : ""}`;
+    summary = `[${disc.provider}${disc.provider === "helius" ? `: ${disc.retrieved} launches read, ${disc.credits} credits` : ""}] Found ${found.length}, new ${fresh.length}, analyzed ${candidates.length}, rejected ${rejected + opt.earlyRejected}, alerted ${alerted}, skipped unverified ${opt.skippedUnverified}${marketFailed ? ` — indexed market unavailable; on-chain fallback attempted` : ""}${budgetNote ? ` — ${budgetNote}` : ""}${rpcBudget.skipped ? ` — ${rpcBudget.skipped} Helius checks skipped (budget), marked UNVERIFIED` : ""}${rulesOnlyCount ? ` — rules-only research for ${rulesOnlyCount} coin(s) (${aiUnavailableReason ?? "AI unavailable"})` : ""}`;
     return summary;
   } finally {
     if (rpcBudget.skipped) console.warn(JSON.stringify({ evt: "helius_budget_summary", skipped: rpcBudget.skipped, byMethod: rpcBudget.byMethod }));
@@ -303,18 +315,24 @@ async function analyzeToken(mint: string, pair: DexPair, mintRes: MintResult, ma
       return "passed";
     }
 
-    let ai;
-    try {
-      ai = await runAiAgents({ hunter, market, marketData, earlySignals, wallet, security, socials });
-    } catch (e) {
-      if (e instanceof AiGatewayError && isAiAccountError(e.status, e.message)) {
-        await db.from("scanner_state").update({ paused_reason: `AI unavailable [${e.status}]: ${e.message}` }).eq("id", 1);
-        await db.from("scanned_tokens").update({ status: "unanalyzed", score: null, alert_text: null,
-          verdict: "UNANALYZED — AI research unavailable", reports: { ...reports, approval: { approved: false, reasons: ["AI research unavailable"] } } }).eq("mint", mint);
-        return "paused";
+    const evidence = { hunter, market, marketData, earlySignals, wallet, security, socials };
+    let ai: AiReport | RulesReport | null = null;
+    if (!aiUnavailableReason) {
+      try {
+        ai = await runAiAgents(evidence);
+      } catch (e) {
+        // Account problems (bad key, no credit) will not fix themselves this scan: fall back to rules.
+        if (!(e instanceof AiGatewayError && isAiAccountError(e.status, e.message))) throw e;
+        aiUnavailableReason = `AI unavailable [${e.status}]: ${e.message.slice(0, 160)}`;
+        console.warn(JSON.stringify({ evt: "ai_fallback_rules", reason: aiUnavailableReason }));
       }
-      throw e;
     }
+    if (!ai) {
+      ai = rulesOnlyReport({ market, earlySignals, wallet, security, socials });
+      rulesOnlyCount++;
+    }
+    const researchMode = "mode" in ai ? `rules-only (${aiUnavailableReason ?? "AI unavailable"})` : "ai";
+    reports["researchMode"] = researchMode;
     reports["social"] = ai.social as unknown as Json;
     reports["opportunity"] = ai.opportunity as unknown as Json;
     reports["chief"] = ai.chief as unknown as Json;
@@ -333,6 +351,7 @@ async function analyzeToken(mint: string, pair: DexPair, mintRes: MintResult, ma
       bullets: ai.chief.bullets,
       takeaway: ai.chief.takeaway,
       decision: ai.opportunity.riskManager,
+      rulesOnly: "mode" in ai,
       marketCapUsd: market.marketCapUsd,
       security: security.verdict,
       holdersVerified: wallet.verified,
