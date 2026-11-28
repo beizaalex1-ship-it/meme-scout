@@ -62,7 +62,7 @@ describe("Solana RPC", () => {
           ? ok({ value: [{ address: "p", uiAmount: 900_000_000 }, { address: "w", uiAmount: 40_000_000 }] })
           : ok({ value: [{ data: { parsed: { info: { owner: "POOL" } } } }, { data: { parsed: { info: { owner: "W" } } } }] }),
     });
-    expect(res).toEqual({ ok: true, holders: { pcts: [4], excluded: 1 } });
+    expect(res).toMatchObject({ ok: true, holders: { pcts: [4], excluded: 1, excludedPct: 90 } });
   });
 });
 

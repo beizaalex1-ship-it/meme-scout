@@ -192,15 +192,31 @@ export type WalletReport = {
   risk: "Safe" | "Moderate" | "High Risk" | "Unverified";
   verified: boolean;
   excludedAccounts: number;
+  /** share of supply held by excluded program-owned accounts (curve, vaults, pools) among the largest accounts */
+  excludedPct?: number;
+  /** largest counted holders and excluded program-owned accounts, for audit */
+  topHolders?: { owner: string; pct: number }[];
+  excludedHolders?: { owner: string; pct: number; reason: string }[];
   flags: string[];
   forensics?: ForensicsReport;
 };
 
 export type HolderAccount = { address: string; uiAmount: number; owner: string | null };
 
+export type HolderBreakdown = {
+  pcts: number[];
+  excluded: number;
+  excludedPct?: number;
+  topHolders?: { owner: string; pct: number }[];
+  excludedHolders?: { owner: string; pct: number; reason: string }[];
+};
+
+const r2 = (n: number) => Math.round(n * 100) / 100;
+
 /**
  * Percent of supply per holder, largest first. Excludes the pool / bonding-curve account
- * (matched by token-account address or owner) and any extra program-owned owners given.
+ * (matched by token-account address or owner), any extra owners given, and - when isProgramOwner
+ * is supplied - every account whose owner is program-derived (no private key: curves, vaults, pools).
  * Returns null when supply is invalid or an account's owner could not be resolved
  * (an unresolved owner could be the pool, so the result would not be trustworthy).
  */
@@ -208,14 +224,32 @@ export function computeHolderPcts(
   accounts: HolderAccount[],
   supply: number,
   excludeOwners: string[],
-): { pcts: number[]; excluded: number } | null {
+  isProgramOwner?: (owner: string) => boolean,
+): HolderBreakdown | null {
   if (!Number.isFinite(supply) || supply <= 0) return null;
   if (accounts.some((a) => a.owner === null)) return null;
   const ex = new Set(excludeOwners);
-  const kept = accounts.filter((a) => !ex.has(a.owner as string) && !ex.has(a.address));
+  const pct = (a: HolderAccount) => (a.uiAmount / supply) * 100;
+  const reasonFor = (a: HolderAccount): string | null =>
+    ex.has(a.owner as string) || ex.has(a.address)
+      ? "pool / known program account"
+      : isProgramOwner?.(a.owner as string)
+        ? "program-owned (no private key)"
+        : null;
+  const kept: HolderAccount[] = [];
+  const excludedHolders: { owner: string; pct: number; reason: string }[] = [];
+  for (const a of accounts) {
+    const reason = reasonFor(a);
+    if (reason) excludedHolders.push({ owner: a.owner as string, pct: r2(pct(a)), reason });
+    else kept.push(a);
+  }
+  const sorted = [...kept].sort((a, b) => b.uiAmount - a.uiAmount);
   return {
-    pcts: kept.map((a) => (a.uiAmount / supply) * 100).sort((a, b) => b - a),
-    excluded: accounts.length - kept.length,
+    pcts: sorted.map(pct),
+    excluded: excludedHolders.length,
+    excludedPct: r2(excludedHolders.reduce((t, h) => t + h.pct, 0)),
+    topHolders: sorted.slice(0, 5).map((a) => ({ owner: a.owner as string, pct: r2(pct(a)) })),
+    excludedHolders,
   };
 }
 
@@ -224,7 +258,7 @@ export function computeHolderPcts(
  * forensics: creator / early-buyer / funding analysis. Missing or incomplete forensics never yields "Safe".
  */
 export function analyzeWallets(
-  holders: { pcts: number[]; excluded: number } | null,
+  holders: HolderBreakdown | null,
   unavailableReason?: string,
   forensics?: ForensicsReport,
 ): WalletReport {
@@ -275,6 +309,9 @@ export function analyzeWallets(
     risk,
     verified: !!holders,
     excludedAccounts: holders?.excluded ?? 0,
+    ...(holders?.excludedPct !== undefined ? { excludedPct: holders.excludedPct } : {}),
+    ...(holders?.topHolders ? { topHolders: holders.topHolders } : {}),
+    ...(holders?.excludedHolders ? { excludedHolders: holders.excludedHolders } : {}),
     flags,
     ...(forensics ? { forensics } : {}),
   };

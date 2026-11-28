@@ -51,6 +51,20 @@ function isOnCurve(b: Uint8Array) {
   }
 }
 
+/**
+ * true when the address is a program-derived address (off the ed25519 curve): it has no private key,
+ * so only a program (bonding curve, vault, AMM pool) can move tokens it owns. Wallets are on-curve.
+ * Invalid input returns false (treated as a wallet, i.e. counted - never silently excluded).
+ */
+export function isProgramDerivedAddress(address: string): boolean {
+  try {
+    const b = b58decode(address);
+    return b.length === 32 && !isOnCurve(b);
+  } catch {
+    return false;
+  }
+}
+
 /** Solana findProgramAddress. */
 export function findPda(seeds: Uint8Array[], programId: string): string {
   const prog = b58decode(programId);

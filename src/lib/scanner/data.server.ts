@@ -1,4 +1,5 @@
-import { computeHolderPcts } from "./rules";
+import { computeHolderPcts, type HolderBreakdown } from "./rules";
+import { isProgramDerivedAddress } from "./onchain";
 // Free data sources: DexScreener (discovery + market + socials) and Solana RPC (contract + holders).
 
 export type DexPair = {
@@ -287,7 +288,7 @@ export async function fetchHolderPcts(
   supply: number,
   poolAddress: string,
   opts?: RpcOptions,
-): Promise<{ ok: true; holders: { pcts: number[]; excluded: number } } | { ok: false; reason: string }> {
+): Promise<{ ok: true; holders: HolderBreakdown } | { ok: false; reason: string }> {
   try {
     const largest = await rpc<{ value: { address: string; uiAmount: number | null }[] }>(
       "getTokenLargestAccounts",
@@ -309,6 +310,7 @@ export async function fetchHolderPcts(
       })),
       supply,
       [poolAddress, ...KNOWN_PROGRAM_OWNERS],
+      isProgramDerivedAddress,
     );
     if (!holders) return { ok: false, reason: "could not resolve all holder owners" };
     return { ok: true, holders };

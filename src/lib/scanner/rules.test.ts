@@ -11,6 +11,8 @@ import {
   shouldReject,
 } from "./rules";
 import type { ForensicsReport } from "./forensics";
+import { PUMP_LAUNCH_AUTHORITY } from "./discovery";
+import { bondingCurveAddress, isProgramDerivedAddress } from "./onchain";
 
 const fx = (o: Partial<ForensicsReport> = {}): ForensicsReport => ({
   status: "COMPLETE",
@@ -61,7 +63,32 @@ describe("scanner rules", () => {
       1_000_000_000,
       ["CURVE"],
     );
-    expect(res).toEqual({ pcts: [5, 2], excluded: 1 });
+    expect(res).toMatchObject({ pcts: [5, 2], excluded: 1, excludedPct: 80 });
+  });
+
+  it("excludes program-owned accounts (curves, vaults) but still counts real wallets", () => {
+    const mint = "Bi3APC9T3u3oGEUTxABXGM4tbUoAqXEkyQCtPCtjpump";
+    const vault = bondingCurveAddress(mint); // a program-derived address: no private key
+    const wallet = mint; // Pump.fun mints are fresh key pairs, so the address is on the curve like a wallet
+    // Pump.fun's launch authority signs from inside the program: it is a program address, not a wallet.
+    expect(isProgramDerivedAddress(PUMP_LAUNCH_AUTHORITY)).toBe(true);
+    expect(isProgramDerivedAddress(vault)).toBe(true);
+    expect(isProgramDerivedAddress(wallet)).toBe(false);
+    expect(isProgramDerivedAddress("not-base58!")).toBe(false);
+    const res = computeHolderPcts(
+      [
+        { address: "vaultAta", uiAmount: 500_000_000, owner: vault },
+        { address: "w", uiAmount: 30_000_000, owner: wallet },
+      ],
+      1_000_000_000,
+      [],
+      isProgramDerivedAddress,
+    );
+    expect(res).toMatchObject({ pcts: [3], excluded: 1, excludedPct: 50, topHolders: [{ owner: wallet, pct: 3 }] });
+    expect(res?.excludedHolders?.[0]).toMatchObject({ owner: vault, reason: "program-owned (no private key)" });
+    // A real wallet holding half the supply is still a red flag.
+    const whale = computeHolderPcts([{ address: "w", uiAmount: 500_000_000, owner: wallet }], 1_000_000_000, [], isProgramDerivedAddress);
+    expect(analyzeWallets(whale).risk).toBe("High Risk");
   });
 
   it("refuses holder results when an owner can't be resolved", () => {
