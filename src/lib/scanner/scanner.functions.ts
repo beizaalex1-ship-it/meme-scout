@@ -2,6 +2,8 @@ import { requireAdmin } from "@/lib/admin-middleware";
 import { createServerFn } from "@tanstack/react-start";
 import { RESERVE_PER_COIN } from "./discovery";
 
+const DASHBOARD_STATUSES = ["alerted", "passed", "rejected", "unanalyzed"] as const;
+
 export const getDashboard = createServerFn({ method: "GET" }).middleware([requireAdmin]).handler(async () => {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   const since = new Date(Date.now() - 24 * 3600_000).toISOString();
@@ -12,6 +14,9 @@ export const getDashboard = createServerFn({ method: "GET" }).middleware([requir
     supabaseAdmin
       .from("scanned_tokens")
       .select("mint,name,symbol,status,score,verdict,reports,alert_text,error,created_at")
+      // Coins that were actually checked; skipped discoveries would otherwise fill the list (~40 per scan).
+      .neq("status", "unanalyzed")
+      // created_at is indexed (updated_at is not): ~0.1s instead of a ~10s full scan.
       .order("created_at", { ascending: false })
       .limit(50),
     supabaseAdmin.from("scan_runs").select("run_at,coins_checked,rpc_calls,early_rejected,skipped_unverified,holder_rejected,discovery_provider,launches_retrieved,launches_eligible,discovery_failures,discovery_credits,discovery_note").gte("run_at", since).order("run_at", { ascending: false }).limit(400),
@@ -22,8 +27,18 @@ export const getDashboard = createServerFn({ method: "GET" }).middleware([requir
       .limit(25),
     supabaseAdmin.from("scan_runs").select("rpc_calls").gte("run_at", monthStart).limit(10000),
   ]);
+  // Totals per status for coins discovered in the last 24h (count only, indexed by created_at).
+  const statusCounts = Object.fromEntries(
+    await Promise.all(
+      DASHBOARD_STATUSES.map(async (st) => {
+        const { count } = await supabaseAdmin.from("scanned_tokens").select("mint", { count: "exact", head: true }).eq("status", st).gte("created_at", since);
+        return [st, count ?? 0] as const;
+      }),
+    ),
+  ) as Record<(typeof DASHBOARD_STATUSES)[number], number>;
   return {
     state,
+    statusCounts,
     tokens: (tokens ?? []).map((t) => ({ ...t, reports: JSON.stringify(t.reports ?? {}) })),
     chatIdSet: !!process.env["TELEGRAM_CHAT_ID"],
     credits: summarizeCredits(runs ?? []),

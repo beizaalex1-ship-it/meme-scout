@@ -83,7 +83,7 @@ function Dashboard() {
     router.invalidate();
   }
 
-  const counts = data.tokens.reduce<Record<string, number>>((a, t) => ((a[t.status] = (a[t.status] ?? 0) + 1), a), {});
+  const counts: Record<string, number> = data.statusCounts ?? {};
 
   return (
     <main className="min-h-screen bg-background text-foreground">
@@ -132,8 +132,8 @@ function Dashboard() {
 
         <section className="mt-6 grid grid-cols-2 gap-3 font-mono sm:grid-cols-5">
           <Stat label="Last run" value={data.state?.last_run_at ? new Date(data.state.last_run_at).toLocaleTimeString() : "never"} />
-          {["alerted", "passed", "rejected", "unanalyzed"].map((s) => (
-            <Stat key={s} label={s} value={String(counts[s] ?? 0)} />
+          {([["alerted", "alerted 24h"], ["passed", "scored, not alerted 24h"], ["rejected", "rejected 24h"], ["unanalyzed", "skipped 24h"]] as const).map(([s, label]) => (
+            <Stat key={s} label={label} value={String(counts[s] ?? 0)} />
           ))}
         </section>
         {data.state?.last_run_summary && (
@@ -157,9 +157,14 @@ function Dashboard() {
         <OutcomePanel predictions={data.predictions ?? []} />
 
         <section className="mt-8 space-y-3">
+          <h2 className="font-mono text-xs uppercase tracking-widest text-primary">Checked coins (latest 50)</h2>
+          <p className="text-xs text-muted-foreground">
+            Each scan sees about 40 new launches but fully checks only {data.state?.max_coins_per_run ?? 3} (the freshest with signs of life).
+            The rest are saved as skipped ({counts["unanalyzed"] ?? 0} in the last 24h) and are not listed here. Raise &quot;coins per scan&quot; above to check more.
+          </p>
           {data.tokens.length === 0 && (
             <p className="rounded-md border border-dashed border-border p-8 text-center text-muted-foreground">
-              No tokens scanned yet. The first scan runs within 5 minutes.
+              No checked coins yet. The next scan runs within 5 minutes.
             </p>
           )}
           {data.tokens.map((t) => (
