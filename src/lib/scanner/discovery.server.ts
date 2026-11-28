@@ -23,7 +23,7 @@ export async function loadHeliusBudget() {
 }
 
 export type DiscoveryResult = {
-  found: { mint: string; description: string | undefined }[];
+  found: { mint: string; description: string | undefined; launchedAtMs?: number; launchSource?: string }[];
   provider: "geckoterminal" | "helius" | "none";
   retrieved: number;
   eligible: number;
@@ -74,7 +74,8 @@ export async function discoverLaunches(maxAgeMin: number, maxCoins: number, budg
     const bt = s.blockTime ? new Date(s.blockTime * 1000).toISOString() : null;
     if (parsed.ok) {
       rows.push({ signature: s.signature, mint: parsed.mint, block_time: bt, status: "launch" });
-      if (parsed.mint.endsWith("pump")) found.push({ mint: parsed.mint, description: undefined });
+      if (parsed.mint.endsWith("pump"))
+        found.push({ mint: parsed.mint, description: undefined, ...(s.blockTime ? { launchedAtMs: s.blockTime * 1000, launchSource: "helius launch transaction blockTime" } : {}) });
     } else {
       failures++;
       rows.push({ signature: s.signature, mint: null, block_time: bt, status: `ignored: ${parsed.reason}` });

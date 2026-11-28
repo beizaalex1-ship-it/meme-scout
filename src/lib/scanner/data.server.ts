@@ -31,7 +31,7 @@ export async function discoverPumpMints(maxAgeMin = 10): Promise<{ mint: string;
 }
 
 /** ok=false when the first page failed (provider unavailable / rate-limited). */
-export async function discoverGecko(maxAgeMin = 10): Promise<{ ok: boolean; error: string | null; mints: { mint: string; description: string | undefined }[] }> {
+export async function discoverGecko(maxAgeMin = 10): Promise<{ ok: boolean; error: string | null; mints: { mint: string; description: string | undefined; launchedAtMs?: number; launchSource?: string }[] }> {
   type Pool = { attributes: { pool_created_at: string }; relationships: { dex: { data: { id: string } }; base_token: { data: { id: string } } } };
   // Sequential pages; stop at the first failure so a limiting provider isn't hit again.
   const pages: PromiseSettledResult<{ data: Pool[] }>[] = [];
@@ -44,7 +44,7 @@ export async function discoverGecko(maxAgeMin = 10): Promise<{ ok: boolean; erro
     }
   }
   const cutoff = Date.now() - maxAgeMin * 60_000;
-  const seen = new Set<string>();
+  const seen = new Map<string, number>();
   const failed = pages.filter((p) => p.status === "rejected").map((p) => String((p as PromiseRejectedResult).reason).slice(0, 120));
   if (failed.length) console.error(JSON.stringify({ evt: "discovery_failed", pages: failed.length, error: failed[0] }));
   for (const pg of pages) {
@@ -52,12 +52,13 @@ export async function discoverGecko(maxAgeMin = 10): Promise<{ ok: boolean; erro
     for (const pool of pg.value.data ?? []) {
       const mint = pool.relationships.base_token.data.id.replace(/^solana_/, "");
       if (!pool.relationships.dex.data.id.startsWith("pump") || !mint.endsWith("pump")) continue;
-      if (Date.parse(pool.attributes.pool_created_at) < cutoff) continue;
-      seen.add(mint);
+      const created = Date.parse(pool.attributes.pool_created_at);
+      if (!(created >= cutoff)) continue;
+      seen.set(mint, Math.min(created, seen.get(mint) ?? Infinity));
     }
   }
   const ok = pages[0]?.status === "fulfilled";
-  return { ok, error: ok ? null : (failed[0] ?? "unknown"), mints: [...seen].map((mint) => ({ mint, description: undefined })) };
+  return { ok, error: ok ? null : (failed[0] ?? "unknown"), mints: [...seen].map(([mint, at]) => ({ mint, description: undefined, launchedAtMs: at, launchSource: "geckoterminal pool_created_at" })) };
 }
 
 /** Best (highest-liquidity / pump) pair per mint. */

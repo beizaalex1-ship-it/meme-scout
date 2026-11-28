@@ -1,10 +1,9 @@
 // Deterministic agent logic (no AI). Shared by the scanner and tests.
 import type { ForensicsReport } from "./forensics";
 
-export const ALERT_MIN_SCORE = 1; // every analyzed, non-rug token is sent
+export const ALERT_MIN_SCORE = 70; // Telegram is approved-only: strong-opportunity benchmark
 export const MAX_LAUNCH_AGE_MIN = 10;
 export const INSIDER_RED_FLAG_PCT = 30;
-export const PUMP_GRADUATION_MCAP_USD = 69_000;
 
 export type CoinHunterReport = {
   name: string | null;
@@ -15,64 +14,175 @@ export type CoinHunterReport = {
   missing: string[];
 };
 
+/** 5-minute market evidence: on-chain curve activity first, indexed aggregate as labelled backup. */
 export type MarketInput = {
   dexId: string;
   marketCapUsd: number | null;
-  volumeM5: number;
-  volumeH1: number;
-  buysM5: number;
-  sellsM5: number;
-  buysH1: number;
-  sellsH1: number;
-  priceChangeH1: number | null;
+  bondingCurvePct: number | null;
+  activity: {
+    windowSec: number;
+    txCount: number;
+    failedTxCount: number | null;
+    sampleComplete: boolean;
+    buys: number;
+    sells: number;
+    uniqueBuyers: number | null;
+    buySol: number | null;
+    sellSol: number | null;
+    source?: string;
+  } | null;
 };
 
 export type MarketReport = {
-  rating: "Low" | "Medium" | "High";
+  rating: "Low" | "Medium" | "High" | "Unverified";
   marketCapUsd: number | null;
-  bondingCurvePct: number;
+  bondingCurvePct: number | null;
   graduated: boolean;
-  txnsH1: number;
-  buySellRatioH1: number | null;
-  volumeH1: number;
+  windowMin: number | null;
+  txns: number | null;
+  buys: number | null;
+  sells: number | null;
+  uniqueBuyers: number | null;
+  buySol: number | null;
+  sellSol: number | null;
+  /** SOL in ÷ SOL out when known, otherwise buy count ÷ sell count */
+  buySellRatio: number | null;
+  ratioBasis: "SOL" | "trade count" | null;
+  /** buys/sells/unique wallets/SOL come from a partial sample of the window's trades */
+  sampled: boolean;
+  source: string | null;
   flags: string[];
 };
+
+export const MARKET = {
+  deadTxns: 5,
+  minBuysForPattern: 5,
+  concentratedBuyersMax: 2,
+  largeTradeSol: 5,
+  largeTradeMaxTxns: 20,
+  balancedMinTxns: 100,
+  sellPressureRatio: 1.5,
+  failedRatio: 0.5,
+  highTxns: 50,
+  highUniqueBuyers: 15,
+  highBuyRatio: 1.3,
+  mediumTxns: 15,
+  mediumUniqueBuyers: 5,
+} as const;
 
 export function isGraduatedDex(dexId: string) {
   return dexId !== "pumpfun";
 }
 
+/** Market Analyst on the 5-minute window. No activity means Unverified, never Low/High by default. */
 export function analyzeMarket(m: MarketInput): MarketReport {
   const graduated = isGraduatedDex(m.dexId);
-  const bondingCurvePct = graduated
-    ? 100
-    : Math.min(99, Math.round(((m.marketCapUsd ?? 0) / PUMP_GRADUATION_MCAP_USD) * 100));
-  const txnsH1 = m.buysH1 + m.sellsH1;
-  const ratio = m.sellsH1 > 0 ? m.buysH1 / m.sellsH1 : m.buysH1 > 0 ? m.buysH1 : null;
+  const a = m.activity;
+  const base = {
+    marketCapUsd: m.marketCapUsd,
+    bondingCurvePct: graduated ? 100 : m.bondingCurvePct,
+    graduated,
+  };
+  if (!a) {
+    return {
+      ...base,
+      rating: "Unverified",
+      windowMin: null,
+      txns: null,
+      buys: null,
+      sells: null,
+      uniqueBuyers: null,
+      buySol: null,
+      sellSol: null,
+      buySellRatio: null,
+      ratioBasis: null,
+      sampled: false,
+      source: null,
+      flags: ["Trade activity unavailable: market momentum UNVERIFIED"],
+    };
+  }
+  const win = Math.round(a.windowSec / 60);
   const flags: string[] = [];
-  const avgTradeUsd = txnsH1 > 0 ? m.volumeH1 / txnsH1 : 0;
+  const solKnown = a.buySol !== null && a.sellSol !== null;
+  const ratio = solKnown
+    ? a.sellSol! > 0
+      ? a.buySol! / a.sellSol!
+      : a.buySol! > 0
+        ? a.buySol!
+        : null
+    : a.sells > 0
+      ? a.buys / a.sells
+      : a.buys > 0
+        ? a.buys
+        : null;
+  const parsed = a.buys + a.sells;
 
-  if (txnsH1 < 30) flags.push("Dead launch: very few trades in the last hour");
-  if (avgTradeUsd > 2_000 && txnsH1 < 100) flags.push("Possible wash trading: few, very large trades");
-  if (ratio !== null && ratio > 0.95 && ratio < 1.05 && txnsH1 > 200)
+  if (a.txCount < MARKET.deadTxns)
+    flags.push(`Dead launch: only ${a.txCount} trade(s) in ${win} min`);
+  if (
+    a.uniqueBuyers !== null &&
+    a.buys >= MARKET.minBuysForPattern &&
+    a.uniqueBuyers <= MARKET.concentratedBuyersMax
+  )
+    flags.push(`Possible wash trading: ${a.buys} buys from only ${a.uniqueBuyers} wallet(s)`);
+  if (
+    solKnown &&
+    parsed > 0 &&
+    (a.buySol! + a.sellSol!) / parsed > MARKET.largeTradeSol &&
+    a.txCount < MARKET.largeTradeMaxTxns
+  )
+    flags.push("Possible wash trading: few, very large trades");
+  if (ratio !== null && ratio > 0.95 && ratio < 1.05 && a.txCount > MARKET.balancedMinTxns)
     flags.push("Possible wash trading: buys and sells almost perfectly balanced");
-  if (m.volumeM5 > m.volumeH1 * 0.6 && m.volumeH1 > 5_000) flags.push("Rapid volume surge in last 5 minutes");
+  if (
+    ratio !== null &&
+    ratio > 0 &&
+    1 / ratio >= MARKET.sellPressureRatio &&
+    parsed >= MARKET.minBuysForPattern
+  )
+    flags.push(
+      `Sell pressure: ${solKnown ? "SOL out" : "sells"} ${(1 / ratio).toFixed(1)}× ${solKnown ? "SOL in" : "buys"}`,
+    );
+  if (
+    a.failedTxCount !== null &&
+    a.failedTxCount / Math.max(1, a.txCount + a.failedTxCount) > MARKET.failedRatio
+  )
+    flags.push(
+      `Heavy failed-transaction rate: ${a.failedTxCount} of ${a.txCount + a.failedTxCount} (bot congestion)`,
+    );
+  if (!a.sampleComplete) flags.push(`Trade details from a partial sample of the ${win}-min window`);
 
   let rating: MarketReport["rating"] = "Low";
-  const suspicious = flags.some((f) => f.startsWith("Dead") || f.startsWith("Possible wash"));
+  const suspicious = flags.some(
+    (f) => f.startsWith("Dead") || f.startsWith("Possible wash") || f.startsWith("Sell pressure"),
+  );
   if (!suspicious) {
-    if (txnsH1 >= 500 && m.volumeH1 >= 50_000 && (ratio ?? 0) >= 1.1) rating = "High";
-    else if (txnsH1 >= 100 && m.volumeH1 >= 10_000) rating = "Medium";
+    const ub = a.uniqueBuyers ?? 0;
+    if (
+      a.txCount >= MARKET.highTxns &&
+      ub >= MARKET.highUniqueBuyers &&
+      (ratio ?? 0) >= MARKET.highBuyRatio
+    )
+      rating = "High";
+    else if (a.txCount >= MARKET.mediumTxns && ub >= MARKET.mediumUniqueBuyers) rating = "Medium";
   }
+  // Without unique-wallet data (indexed backup) High cannot be verified.
+  if (rating === "High" && a.uniqueBuyers === null) rating = "Medium";
 
   return {
+    ...base,
     rating,
-    marketCapUsd: m.marketCapUsd,
-    bondingCurvePct,
-    graduated,
-    txnsH1,
-    buySellRatioH1: ratio === null ? null : Math.round(ratio * 100) / 100,
-    volumeH1: m.volumeH1,
+    windowMin: win,
+    txns: a.txCount,
+    buys: a.buys,
+    sells: a.sells,
+    uniqueBuyers: a.uniqueBuyers,
+    buySol: a.buySol,
+    sellSol: a.sellSol,
+    buySellRatio: ratio === null ? null : Math.round(ratio * 100) / 100,
+    ratioBasis: ratio === null ? null : solKnown ? "SOL" : "trade count",
+    sampled: !a.sampleComplete,
+    source: a.source ?? null,
     flags,
   };
 }
@@ -144,13 +254,30 @@ export function analyzeWallets(
     flags.push(...forensics.redFlags);
     flags.push(...forensics.suspected.map((s) => `SUSPECTED: ${s}`));
     if (forensics.snipers.length)
-      flags.push(`Snipers: ${forensics.snipers.length} wallet(s) took ${forensics.snipers.reduce((a, s) => a + s.pct, 0).toFixed(1)}% right after launch`);
-    if (forensics.status !== "COMPLETE") flags.push(`Wallet forensics ${forensics.status === "UNVERIFIED" ? "UNVERIFIED" : "incomplete"}: ${forensics.limitations[0] ?? "data missing"}`);
+      flags.push(
+        `Snipers: ${forensics.snipers.length} wallet(s) took ${forensics.snipers.reduce((a, s) => a + s.pct, 0).toFixed(1)}% right after launch`,
+      );
+    if (forensics.status !== "COMPLETE")
+      flags.push(
+        `Wallet forensics ${forensics.status === "UNVERIFIED" ? "UNVERIFIED" : "incomplete"}: ${forensics.limitations[0] ?? "data missing"}`,
+      );
     if (forensics.redFlags.length) risk = "High Risk";
-    else if (risk !== "High Risk" && (forensics.suspected.length || forensics.snipers.length) && risk !== "Unverified") risk = "Moderate";
+    else if (
+      risk !== "High Risk" &&
+      (forensics.suspected.length || forensics.snipers.length) &&
+      risk !== "Unverified"
+    )
+      risk = "Moderate";
     if (risk === "Safe" && forensics.status !== "COMPLETE") risk = "Unverified";
   }
-  return { top10Pct: top10, risk, verified: !!holders, excludedAccounts: holders?.excluded ?? 0, flags, ...(forensics ? { forensics } : {}) };
+  return {
+    top10Pct: top10,
+    risk,
+    verified: !!holders,
+    excludedAccounts: holders?.excluded ?? 0,
+    flags,
+    ...(forensics ? { forensics } : {}),
+  };
 }
 
 export type SecurityInput = {
@@ -179,7 +306,11 @@ function liquidityNote(dexId: string) {
 }
 
 /** s = null means the on-chain mint lookup failed; verdict is then UNVERIFIED, never PASS. */
-export function analyzeSecurity(s: SecurityInput | null, dexId: string, failureReason?: string): SecurityReport {
+export function analyzeSecurity(
+  s: SecurityInput | null,
+  dexId: string,
+  failureReason?: string,
+): SecurityReport {
   if (!s) {
     return {
       verdict: "UNVERIFIED",
@@ -191,9 +322,12 @@ export function analyzeSecurity(s: SecurityInput | null, dexId: string, failureR
   }
   const flags: string[] = [];
   if (s.mintAuthority) flags.push("Mint authority is still enabled (dev can print more tokens)");
-  if (s.freezeAuthority) flags.push("Freeze authority is enabled (wallets can be frozen — honeypot risk)");
-  if (s.transferFeeBps > 0) flags.push(`Hidden transfer tax of ${(s.transferFeeBps / 100).toFixed(2)}%`);
-  if (s.extensions.includes("permanentDelegate")) flags.push("Permanent delegate can move anyone's tokens");
+  if (s.freezeAuthority)
+    flags.push("Freeze authority is enabled (wallets can be frozen — honeypot risk)");
+  if (s.transferFeeBps > 0)
+    flags.push(`Hidden transfer tax of ${(s.transferFeeBps / 100).toFixed(2)}%`);
+  if (s.extensions.includes("permanentDelegate"))
+    flags.push("Permanent delegate can move anyone's tokens");
   if (s.extensions.includes("transferHook")) flags.push("Custom transfer hook can block sells");
   return {
     verdict: flags.length === 0 ? "PASS" : "FAIL",
@@ -215,13 +349,61 @@ export function isSecurityApproved(security: SecurityReport, wallet: WalletRepor
 
 export const UNVERIFIED_SECURITY_SCORE_CAP = 40;
 export const UNVERIFIED_HOLDERS_SCORE_CAP = 60;
+export const UNVERIFIED_FORENSICS_SCORE_CAP = 40;
+export const PARTIAL_FORENSICS_SCORE_CAP = 60;
+export const MODERATE_WALLET_SCORE_CAP = 75;
+
+export type ScoreAdjustment = { rule: string; effect: string };
+
+/**
+ * Deterministic wallet-verification scoring applied on top of the AI Opportunity Score.
+ * Missing evidence caps the score (never assumed safe); verified negative findings subtract points.
+ * Every applied rule is listed so the dashboard can show why a score moved.
+ */
+export function scoreWithEvidence(score: number, security: SecurityReport, wallet: WalletReport) {
+  const adjustments: ScoreAdjustment[] = [];
+  let s = Number.isFinite(score) ? score : 1;
+  const cap = (limit: number, rule: string) => {
+    if (s > limit) {
+      adjustments.push({ rule, effect: `capped at ${limit}` });
+      s = limit;
+    }
+  };
+  const minus = (pts: number, rule: string) => {
+    if (pts > 0) {
+      adjustments.push({ rule, effect: `-${pts}` });
+      s -= pts;
+    }
+  };
+  if (security.verdict !== "PASS")
+    cap(UNVERIFIED_SECURITY_SCORE_CAP, `Security ${security.verdict}`);
+  if (!wallet.verified) cap(UNVERIFIED_HOLDERS_SCORE_CAP, "Holder concentration unverified");
+  const f = wallet.forensics;
+  if (!f || f.status === "UNVERIFIED")
+    cap(UNVERIFIED_FORENSICS_SCORE_CAP, "Wallet forensics UNVERIFIED");
+  else if (f.status === "PARTIAL") cap(PARTIAL_FORENSICS_SCORE_CAP, "Wallet forensics partial");
+  if (wallet.risk === "Moderate") cap(MODERATE_WALLET_SCORE_CAP, "Wallet risk Moderate");
+  if (f) {
+    minus(Math.min(15, f.snipers.length * 5), `${f.snipers.length} sniper wallet(s) at launch`);
+    minus(Math.min(20, f.suspected.length * 10), `${f.suspected.length} suspected wallet link(s)`);
+    if (f.creatorHistory.soldThisTokenInWindow === true)
+      minus(10, "Creator has already sold this token");
+  }
+  return { score: Math.max(1, Math.round(s)), adjustments };
+}
 
 /** Missing evidence lowers confidence: cap the AI Opportunity Score. */
-export function adjustScoreForEvidence(score: number, security: SecurityReport, wallet: WalletReport) {
-  let s = score;
-  if (security.verdict !== "PASS") s = Math.min(s, UNVERIFIED_SECURITY_SCORE_CAP);
-  if (!wallet.verified) s = Math.min(s, UNVERIFIED_HOLDERS_SCORE_CAP);
-  return Math.max(1, s);
+export function adjustScoreForEvidence(
+  score: number,
+  security: SecurityReport,
+  wallet: WalletReport,
+) {
+  return scoreWithEvidence(score, security, wallet).score;
+}
+
+/** Safety is mandatory: anything short of a verified PASS skips AI research and is never sent. */
+export function mandatorySafetyBlock(security: SecurityReport): string | null {
+  return security.verdict === "PASS" ? null : `Mandatory safety check ${security.verdict}`;
 }
 
 export function shouldAlert(score: number) {

@@ -5,17 +5,38 @@ import {
   analyzeWallets,
   computeHolderPcts,
   isSecurityApproved,
+  mandatorySafetyBlock,
+  scoreWithEvidence,
   shouldAlert,
   shouldReject,
 } from "./rules";
+import type { ForensicsReport } from "./forensics";
+
+const fx = (o: Partial<ForensicsReport> = {}): ForensicsReport => ({
+  status: "COMPLETE",
+  creator: { wallet: "C", status: "VERIFIED", source: "test", evidence: "test" },
+  creatorHistory: { status: "VERIFIED", priorLaunchesSeen: 0, txsChecked: 50, soldThisTokenInWindow: false, note: "" },
+  creatorBuyPct: 1,
+  earlyBuyers: [],
+  snipers: [],
+  fundingClusters: [],
+  bundle: { status: "NONE_OBSERVED", wallets: [], note: "" },
+  creatorLinkedPct: 1,
+  verifiedFacts: [],
+  suspected: [],
+  redFlags: [],
+  limitations: [],
+  ...o,
+});
 
 const base = { mintAuthority: null, freezeAuthority: null, extensions: [], transferFeeBps: 0, dexId: "pumpswap" };
 const h = (pcts: number[]) => ({ pcts, excluded: 0 });
 
 describe("scanner rules", () => {
-  it("sends every analyzed coin (score 1+)", () => {
-    expect(shouldAlert(1)).toBe(true);
-    expect(shouldAlert(30)).toBe(true);
+  it("alerts only at the strong-opportunity benchmark (70+)", () => {
+    expect(shouldAlert(1)).toBe(false);
+    expect(shouldAlert(69)).toBe(false);
+    expect(shouldAlert(70)).toBe(true);
   });
 
   it("flags top 10 holders over 30% as High Risk", () => {
@@ -81,8 +102,37 @@ describe("scanner rules", () => {
     const pass = analyzeSecurity(base, "pumpswap");
     const unv = analyzeSecurity(null, "pumpfun");
     expect(adjustScoreForEvidence(90, unv, analyzeWallets(h([2])))).toBe(40);
-    expect(adjustScoreForEvidence(90, pass, analyzeWallets(null))).toBe(60);
-    expect(adjustScoreForEvidence(90, pass, analyzeWallets(h([2])))).toBe(90);
+    expect(adjustScoreForEvidence(90, pass, analyzeWallets(null, undefined, fx()))).toBe(60);
+    expect(adjustScoreForEvidence(90, pass, analyzeWallets(h([2]), undefined, fx()))).toBe(90);
+  });
+
+  it("caps the score when wallet forensics are missing or incomplete", () => {
+    const pass = analyzeSecurity(base, "pumpswap");
+    expect(adjustScoreForEvidence(90, pass, analyzeWallets(h([2])))).toBe(40);
+    expect(adjustScoreForEvidence(90, pass, analyzeWallets(h([2]), undefined, fx({ status: "UNVERIFIED" })))).toBe(40);
+    expect(adjustScoreForEvidence(90, pass, analyzeWallets(h([2]), undefined, fx({ status: "PARTIAL" })))).toBe(60);
+  });
+
+  it("subtracts points for verified wallet warning signs and explains each one", () => {
+    const pass = analyzeSecurity(base, "pumpswap");
+    const f = fx({
+      snipers: [{ wallet: "s1", pct: 3, slotOffset: 1 }, { wallet: "s2", pct: 2, slotOffset: 2 }],
+      suspected: ["Two early buyers share a funder"],
+      creatorHistory: { status: "VERIFIED", priorLaunchesSeen: 0, txsChecked: 50, soldThisTokenInWindow: true, note: "" },
+    });
+    const w = analyzeWallets(h([2]), undefined, f);
+    expect(w.risk).toBe("Moderate");
+    const r = scoreWithEvidence(95, pass, w);
+    // capped at 75 for Moderate, then -10 snipers, -10 suspected, -10 creator sold
+    expect(r.score).toBe(45);
+    expect(r.adjustments.map((a) => a.effect)).toEqual(["capped at 75", "-10", "-10", "-10"]);
+    expect(scoreWithEvidence(95, pass, analyzeWallets(h([2]), undefined, fx())).adjustments).toEqual([]);
+  });
+
+  it("makes a verified safety PASS mandatory", () => {
+    expect(mandatorySafetyBlock(analyzeSecurity(base, "pumpswap"))).toBeNull();
+    expect(mandatorySafetyBlock(analyzeSecurity(null, "pumpfun"))).toBe("Mandatory safety check UNVERIFIED");
+    expect(mandatorySafetyBlock(analyzeSecurity({ ...base, mintAuthority: "X" }, "pumpswap"))).toBe("Mandatory safety check FAIL");
   });
 });
 

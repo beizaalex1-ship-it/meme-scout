@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { getDashboard, resumeScanner, scanNow, sendTestAlert, setMaxCoins, setHeliusLimits } from "@/lib/scanner/scanner.functions";
 import { useServerFn } from "@tanstack/react-start";
 import { supabase } from "@/integrations/supabase/client";
+import { ProfitReportPanel } from "@/components/ProfitReport";
 
 const dashboardQuery = queryOptions({
   queryKey: ["dashboard"],
@@ -150,6 +151,8 @@ function Dashboard() {
           budget={data.state?.helius_monthly_budget ?? 1_000_000}
           maxTx={data.state?.helius_discovery_max_tx ?? 30}
         />
+
+        <ProfitReportPanel />
 
         <OutcomePanel predictions={data.predictions ?? []} />
 
@@ -317,7 +320,7 @@ function TokenRow({ t }: { t: Token }) {
           <p className="break-all font-mono text-xs text-muted-foreground">CA: {t.mint}</p>
           {t.verdict && <p><b>Verdict:</b> {t.verdict}</p>}
           {t.error && <p className="text-destructive">Error: {t.error}</p>}
-          {(["hunter", "market", "marketData", "approval", "social", "wallet", "security", "opportunity", "chief"] as const).map(
+          {(["hunter", "market", "marketData", "earlySignals", "approval", "social", "wallet", "security", "opportunity", "chief"] as const).map(
             (k) =>
               r[k] && (
                 <details key={k} className="rounded border border-border p-2">
@@ -336,6 +339,7 @@ const agentName = {
   hunter: "1 · Coin Hunter",
   market: "2 · Market Analyst",
   marketData: "Live market evidence",
+  earlySignals: "Early-detection signals",
   approval: "Approval checks",
   social: "3 · Social Intelligence",
   wallet: "4 · Wallet Investigator",

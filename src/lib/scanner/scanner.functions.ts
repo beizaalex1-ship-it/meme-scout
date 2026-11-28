@@ -134,3 +134,46 @@ export const setHeliusLimits = createServerFn({ method: "POST" })
     await supabaseAdmin.from("scanner_state").update({ helius_monthly_budget: data.monthlyBudget, helius_discovery_max_tx: data.maxTx }).eq("id", 1);
     return { ok: true };
   });
+
+const CHECKPOINT_KEYS = ["5m", "15m", "30m", "60m", "24h"] as const;
+const PROFIT_DAYS = 30;
+const PROFIT_MAX_ROWS = 3000;
+
+/** Profit report: simulated trades on frozen predictions (read-only; no RPC or AI calls). */
+export const getProfitReport = createServerFn({ method: "POST" })
+  .middleware([requireAdmin])
+  .inputValidator((d: Partial<import("./profit").ProfitSettings>) => {
+    const n = (v: unknown, lo: number, hi: number, fallback: number) => {
+      const x = Number(v);
+      return Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : fallback;
+    };
+    const opt = (v: unknown, lo: number, hi: number) => (v === null || v === undefined || v === "" ? null : n(v, lo, hi, lo));
+    return {
+      stakeSol: n(d.stakeSol, 0.01, 100, 0.5),
+      feePct: n(d.feePct, 0, 10, 1),
+      networkFeeSol: n(d.networkFeeSol, 0, 0.1, 0.001),
+      fallbackImpactPct: n(d.fallbackImpactPct, 0, 50, 5),
+      lateEntry: d.lateEntry === true,
+      holdTo: (CHECKPOINT_KEYS as readonly string[]).includes(d.holdTo as string) ? (d.holdTo as (typeof CHECKPOINT_KEYS)[number]) : "60m",
+      takeProfitPct: opt(d.takeProfitPct, 1, 10_000),
+      stopLossPct: opt(d.stopLossPct, 1, 100),
+    };
+  })
+  .handler(async ({ data }) => {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { buildProfitReport } = await import("./profit");
+    const since = new Date(Date.now() - PROFIT_DAYS * 24 * 3600_000).toISOString();
+    const { data: rows, error } = await supabaseAdmin
+      .from("predictions")
+      .select("id,mint,symbol,detected_at,status,score,initial_price_usd,curve_sol:snapshot->reports->marketData->curveSol->value,early_signals:snapshot->reports->earlySignals->>summary,prediction_observations(checkpoint,status,price_usd,reason)")
+      .gte("detected_at", since)
+      .order("detected_at", { ascending: false })
+      .limit(PROFIT_MAX_ROWS);
+    if (error) throw new Error(`Could not load predictions: ${error.message}`);
+    const clean = (rows ?? []).map((r) => ({
+      ...r,
+      curve_sol: typeof r.curve_sol === "number" ? r.curve_sol : null,
+      early_signals: typeof r.early_signals === "string" ? r.early_signals : null,
+    }));
+    return { days: PROFIT_DAYS, truncated: clean.length >= PROFIT_MAX_ROWS, report: buildProfitReport(clean, data) };
+  });
