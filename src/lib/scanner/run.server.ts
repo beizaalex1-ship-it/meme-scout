@@ -2,6 +2,7 @@ import type { Json } from "@/integrations/supabase/types";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { formatAlert } from "./alert";
 import { AiGatewayError, runAiAgents } from "./ai.server";
+import { alignScoreWithDecision, isAiAccountError } from "./ai-errors";
 import { resetRpcUsage, rpcUsage, rpcBudget, setRpcBudget, fetchHolderPcts, type MintResult, fetchPairs, type DexPair, fetchDexPaid } from "./data.server";
 import {
   mandatorySafetyBlock,
@@ -306,7 +307,7 @@ async function analyzeToken(mint: string, pair: DexPair, mintRes: MintResult, ma
     try {
       ai = await runAiAgents({ hunter, market, marketData, earlySignals, wallet, security, socials });
     } catch (e) {
-      if (e instanceof AiGatewayError && (e.status === 402 || e.status === 403 || e.status === 401)) {
+      if (e instanceof AiGatewayError && isAiAccountError(e.status, e.message)) {
         await db.from("scanner_state").update({ paused_reason: `AI unavailable [${e.status}]: ${e.message}` }).eq("id", 1);
         await db.from("scanned_tokens").update({ status: "unanalyzed", score: null, alert_text: null,
           verdict: "UNANALYZED — AI research unavailable", reports: { ...reports, approval: { approved: false, reasons: ["AI research unavailable"] } } }).eq("mint", mint);
@@ -319,7 +320,10 @@ async function analyzeToken(mint: string, pair: DexPair, mintRes: MintResult, ma
     reports["chief"] = ai.chief as unknown as Json;
 
     const aiScore = ai.opportunity.score;
-    const { score, adjustments } = scoreWithEvidence(aiScore, security, wallet);
+    // The number must agree with the Risk Manager's own decision before evidence caps apply.
+    const aligned = alignScoreWithDecision(aiScore, ai.opportunity.riskManager.decision);
+    const { score, adjustments } = scoreWithEvidence(aligned.score, security, wallet);
+    if (aligned.capped !== null) adjustments.unshift({ rule: `Risk Manager decided ${ai.opportunity.riskManager.decision}`, effect: `capped at ${aligned.capped}` });
     reports["opportunity"] = { ...ai.opportunity, aiScore, score, adjustments, cappedForMissingEvidence: score < aiScore } as unknown as Json;
     const alertText = formatAlert({
       name: hunter.name ?? "Unknown",
@@ -328,6 +332,7 @@ async function analyzeToken(mint: string, pair: DexPair, mintRes: MintResult, ma
       score,
       bullets: ai.chief.bullets,
       takeaway: ai.chief.takeaway,
+      decision: ai.opportunity.riskManager,
       marketCapUsd: market.marketCapUsd,
       security: security.verdict,
       holdersVerified: wallet.verified,

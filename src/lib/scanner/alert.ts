@@ -10,6 +10,7 @@ export type AlertInput = {
   score: number;
   bullets: string[];
   takeaway: string;
+  decision?: { decision: "PURSUE" | "WATCH" | "AVOID"; reasoning: string };
   marketCapUsd: number | null;
   security?: "PASS" | "FAIL" | "UNVERIFIED";
   holdersVerified?: boolean;
@@ -67,6 +68,7 @@ export function formatAlert(a: AlertInput, test = false) {
     "",
     ...a.bullets.map((b) => `• ${e(b)}`),
     "",
+    ...(a.decision ? [`⚖️ <b>Risk manager:</b> ${a.decision.decision} — ${e(a.decision.reasoning)}`] : []),
     `🎯 <b>Verdict:</b> ${e(a.takeaway)}`,
     `<a href="https://dexscreener.com/solana/${e(a.mint)}">DexScreener</a> | <a href="https://pump.fun/coin/${e(a.mint)}">Pump.fun</a>`,
     "<i>Not financial advice. DYOR.</i>",
