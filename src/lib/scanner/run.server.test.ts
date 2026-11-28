@@ -21,7 +21,7 @@ vi.mock("./data.server", () => ({ rpcUsage: { total: 2, byMethod: {} }, rpcBudge
 vi.mock("./market.server", () => ({
   fetchSolUsd: async () => ({ value: 100, source: "ref", at: new Date().toISOString() }),
   fetchOnchainBatch: async () => new Map([["mint", { mintRes: { ok: true, info: { mintAuthority: null, freezeAuthority: null, supply: 100, extensions: [], transferFeeBps: 0 } }, curve: { complete: false } }]]),
-  buildMarketData: () => ({ priceSol: { value: null, source: "chain", at: null }, priceUsd: { value: null, source: "chain", at: null }, activity: null, missing: ["No price"] }),
+  buildMarketData: () => ({ priceSol: { value: null, source: "chain", at: null }, priceUsd: { value: null, source: "chain", at: null }, activity: null, bondingCurvePct: { value: null, source: "chain", at: null }, launchedAt: { value: null, source: "none", at: null }, missing: ["No price"] }),
   toPairLike: () => ({ dexId: "pumpfun", pairAddress: "curve", baseToken: { address: "mint", name: "Real coin", symbol: "REAL" } }),
   attachActivity: (...a: unknown[]) => h.activity(...a),
 }));

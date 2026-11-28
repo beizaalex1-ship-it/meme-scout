@@ -16,7 +16,7 @@ import {
 } from "./rules";
 import { sendTelegram } from "./telegram.server";
 import { investigateWallets } from "./forensics.server";
-import { planCandidates } from "./optimizer";
+import { freshnessPriority, planCandidates } from "./optimizer";
 import { discoverLaunches, loadHeliusBudget, type DiscoveryResult } from "./discovery.server";
 import { affordableCoins, RESERVE_PER_COIN } from "./discovery";
 import { collectDueObservations, predictionMarket, recordPrediction } from "./outcomes.server";
@@ -55,7 +55,9 @@ export async function runScan(): Promise<string> {
     const found = disc.found;
     const { data: waiting } = await db.from("scanned_tokens").select("mint,created_at")
       .eq("status", "unanalyzed").gte("created_at", new Date(Date.now() - MAX_LAUNCH_AGE_MIN * 60_000).toISOString());
-    const queue = [...new Map([...found, ...(waiting ?? []).map((r) => ({ mint: r.mint, description: undefined }))].map((r) => [r.mint, r])).values()];
+    // Discovery entries come last so their launch times win over the waiting-row placeholder.
+    const queue = [...new Map([...(waiting ?? []).map((r) => ({ mint: r.mint, description: undefined, firstSeenMs: Date.parse(r.created_at) } as typeof found[number] & { firstSeenMs?: number })), ...found]
+      .map((r) => [r.mint, r])).values()];
     const inList = queue.length ? queue.map((f) => f.mint) : ["-"];
     const [{ data: known }, { data: knownPred }] = await Promise.all([
       db.from("scanned_tokens").select("mint,status").in("mint", inList),
@@ -84,8 +86,17 @@ export async function runScan(): Promise<string> {
       const mintRes: MintResult = oc?.mintRes ?? { ok: false, reason: "not returned" };
       // Dex cache is at most 30 seconds old: do not relabel its receipt as a fresh source read.
       const md = buildMarketData(oc, dex, new Date(Date.parse(dexAt) - 30_000).toISOString(), solUsd, mintRes.ok ? mintRes.info.supply : null);
+      if (!md.launchedAt.value && f.launchedAtMs && f.launchSource)
+        md.launchedAt = { value: new Date(f.launchedAtMs).toISOString(), source: f.launchSource, at: new Date().toISOString() };
       const pair = toPairLike(f.mint, oc, dex, md);
-      const quality = (dex?.txns?.["m5"]?.buys ?? 0) + (dex?.txns?.["m5"]?.sells ?? 0);
+      // Freshest coins with signs of life first; a waiting row's first-seen time stands in for an unknown launch time.
+      const firstSeen = "firstSeenMs" in f && typeof f.firstSeenMs === "number" ? f.firstSeenMs : null;
+      const quality = freshnessPriority({
+        launchedAtMs: md.launchedAt.value ? Date.parse(md.launchedAt.value) : firstSeen,
+        nowMs: Date.now(),
+        recentTxns: (dex?.txns?.["m5"]?.buys ?? 0) + (dex?.txns?.["m5"]?.sells ?? 0),
+        curvePct: md.bondingCurvePct.value,
+      });
       return { ...f, pair, mintRes, md, oc, dex, quality };
     });
     // Credits optimizer: one batched Helius request checks every candidate's mint, then only
