@@ -4,7 +4,8 @@ import { formatAlert } from "./alert";
 import { AiGatewayError, runAiAgents } from "./ai.server";
 import { resetRpcUsage, rpcUsage, rpcBudget, setRpcBudget, fetchHolderPcts, type MintResult, fetchPairs, type DexPair, fetchDexPaid } from "./data.server";
 import {
-  adjustScoreForEvidence,
+  mandatorySafetyBlock,
+  scoreWithEvidence,
   analyzeMarket,
   analyzeSecurity,
   analyzeWallets,
@@ -278,6 +279,17 @@ async function analyzeToken(mint: string, pair: DexPair, mintRes: MintResult, ma
       return "rejected";
     }
 
+    const safetyBlock = mandatorySafetyBlock(security);
+    if (safetyBlock) {
+      const verdict = `NOT APPROVED: ${safetyBlock} — AI research skipped`;
+      reports["approval"] = { approved: false, reasons: [safetyBlock, ...security.flags.slice(0, 2)] } as unknown as Json;
+      await db.from("scanned_tokens")
+        .update({ status: "passed", score: null, verdict, reports, alert_text: null, updated_at: new Date().toISOString() })
+        .eq("mint", mint);
+      await freeze({ status: "passed", verdict, score: null, securityVerdict: security.verdict, walletRisk: wallet.risk, reports, extraMissing: ["Social and opportunity skipped (mandatory safety not verified)"] });
+      return "passed";
+    }
+
     let ai;
     try {
       ai = await runAiAgents({ hunter, market, marketData, wallet, security, socials });
@@ -295,8 +307,8 @@ async function analyzeToken(mint: string, pair: DexPair, mintRes: MintResult, ma
     reports["chief"] = ai.chief as unknown as Json;
 
     const aiScore = ai.opportunity.score;
-    const score = adjustScoreForEvidence(aiScore, security, wallet);
-    reports["opportunity"] = { ...ai.opportunity, aiScore, score, cappedForMissingEvidence: score < aiScore } as unknown as Json;
+    const { score, adjustments } = scoreWithEvidence(aiScore, security, wallet);
+    reports["opportunity"] = { ...ai.opportunity, aiScore, score, adjustments, cappedForMissingEvidence: score < aiScore } as unknown as Json;
     const alertText = formatAlert({
       name: hunter.name ?? "Unknown",
       symbol: hunter.symbol ?? "?",

@@ -1,7 +1,7 @@
 // Deterministic agent logic (no AI). Shared by the scanner and tests.
 import type { ForensicsReport } from "./forensics";
 
-export const ALERT_MIN_SCORE = 1; // every analyzed, non-rug token is sent
+export const ALERT_MIN_SCORE = 70; // Telegram is approved-only: strong-opportunity benchmark
 export const MAX_LAUNCH_AGE_MIN = 10;
 export const INSIDER_RED_FLAG_PCT = 30;
 export const PUMP_GRADUATION_MCAP_USD = 69_000;
@@ -215,13 +215,48 @@ export function isSecurityApproved(security: SecurityReport, wallet: WalletRepor
 
 export const UNVERIFIED_SECURITY_SCORE_CAP = 40;
 export const UNVERIFIED_HOLDERS_SCORE_CAP = 60;
+export const UNVERIFIED_FORENSICS_SCORE_CAP = 40;
+export const PARTIAL_FORENSICS_SCORE_CAP = 60;
+export const MODERATE_WALLET_SCORE_CAP = 75;
+
+export type ScoreAdjustment = { rule: string; effect: string };
+
+/**
+ * Deterministic wallet-verification scoring applied on top of the AI Opportunity Score.
+ * Missing evidence caps the score (never assumed safe); verified negative findings subtract points.
+ * Every applied rule is listed so the dashboard can show why a score moved.
+ */
+export function scoreWithEvidence(score: number, security: SecurityReport, wallet: WalletReport) {
+  const adjustments: ScoreAdjustment[] = [];
+  let s = Number.isFinite(score) ? score : 1;
+  const cap = (limit: number, rule: string) => {
+    if (s > limit) { adjustments.push({ rule, effect: `capped at ${limit}` }); s = limit; }
+  };
+  const minus = (pts: number, rule: string) => {
+    if (pts > 0) { adjustments.push({ rule, effect: `-${pts}` }); s -= pts; }
+  };
+  if (security.verdict !== "PASS") cap(UNVERIFIED_SECURITY_SCORE_CAP, `Security ${security.verdict}`);
+  if (!wallet.verified) cap(UNVERIFIED_HOLDERS_SCORE_CAP, "Holder concentration unverified");
+  const f = wallet.forensics;
+  if (!f || f.status === "UNVERIFIED") cap(UNVERIFIED_FORENSICS_SCORE_CAP, "Wallet forensics UNVERIFIED");
+  else if (f.status === "PARTIAL") cap(PARTIAL_FORENSICS_SCORE_CAP, "Wallet forensics partial");
+  if (wallet.risk === "Moderate") cap(MODERATE_WALLET_SCORE_CAP, "Wallet risk Moderate");
+  if (f) {
+    minus(Math.min(15, f.snipers.length * 5), `${f.snipers.length} sniper wallet(s) at launch`);
+    minus(Math.min(20, f.suspected.length * 10), `${f.suspected.length} suspected wallet link(s)`);
+    if (f.creatorHistory.soldThisTokenInWindow === true) minus(10, "Creator has already sold this token");
+  }
+  return { score: Math.max(1, Math.round(s)), adjustments };
+}
 
 /** Missing evidence lowers confidence: cap the AI Opportunity Score. */
 export function adjustScoreForEvidence(score: number, security: SecurityReport, wallet: WalletReport) {
-  let s = score;
-  if (security.verdict !== "PASS") s = Math.min(s, UNVERIFIED_SECURITY_SCORE_CAP);
-  if (!wallet.verified) s = Math.min(s, UNVERIFIED_HOLDERS_SCORE_CAP);
-  return Math.max(1, s);
+  return scoreWithEvidence(score, security, wallet).score;
+}
+
+/** Safety is mandatory: anything short of a verified PASS skips AI research and is never sent. */
+export function mandatorySafetyBlock(security: SecurityReport): string | null {
+  return security.verdict === "PASS" ? null : `Mandatory safety check ${security.verdict}`;
 }
 
 export function shouldAlert(score: number) {
