@@ -1,6 +1,7 @@
 import type { ForensicsReport } from "./forensics";
 import type { DexPaid } from "./data.server";
 import { escapeHtml as e } from "./rules";
+import { formatSignalsSection, type EarlySignalsReport } from "./signals";
 
 export type AlertInput = {
   name: string;
@@ -13,6 +14,7 @@ export type AlertInput = {
   security?: "PASS" | "FAIL" | "UNVERIFIED";
   holdersVerified?: boolean;
   forensics?: ForensicsReport;
+  earlySignals?: EarlySignalsReport;
   dexPaid?: DexPaid;
 };
 
@@ -61,6 +63,7 @@ export function formatAlert(a: AlertInput, test = false) {
       ? `💰 <b>DEX paid:</b> ${a.dexPaid.status === "PAID" ? "✅ Yes" : a.dexPaid.status === "NOT_PAID" ? "❌ No" : "⚠️ Unknown (lookup failed)"}${a.dexPaid.boosts ? `  •  🚀 ${a.dexPaid.boosts} boost(s)` : ""}`
       : "",
     ...(a.forensics !== undefined || a.security ? ["", ...formatWalletSection(a.forensics)] : []),
+    ...(a.earlySignals ? ["", ...formatSignalsSection(a.earlySignals)] : []),
     "",
     ...a.bullets.map((b) => `• ${e(b)}`),
     "",

@@ -23,6 +23,7 @@ import { collectDueObservations, predictionMarket, recordPrediction } from "./ou
 import { fetchOnchainBatch, fetchSolUsd, buildMarketData, attachActivity, toPairLike, type MarketData } from "./market.server";
 import { marketReadiness, UNANALYZED_LABEL } from "./onchain";
 import { approvalDecision } from "./approval";
+import { computeEarlySignals } from "./signals";
 
 export const DEFAULT_MAX_COINS_PER_RUN = 3;
 
@@ -267,7 +268,14 @@ async function analyzeToken(mint: string, pair: DexPair, mintRes: MintResult, ma
     };
     // Keep 5-minute sampled activity separate from hour totals; no invented hour volume.
     market.bondingCurvePct = marketData.bondingCurvePct.value ?? market.bondingCurvePct;
-    const reports: Record<string, Json> = JSON.parse(JSON.stringify({ hunter, market, marketData, wallet, security, socials }));
+    const earlySignals = computeEarlySignals({
+      activity: marketData.activity,
+      bondingCurvePct: marketData.bondingCurvePct.value,
+      launchedAtSec: hunter.mintTimestamp ? Math.floor(Date.parse(hunter.mintTimestamp) / 1000) : null,
+      forensics,
+      nowSec: Math.floor(Date.now() / 1000),
+    });
+    const reports: Record<string, Json> = JSON.parse(JSON.stringify({ hunter, market, marketData, earlySignals, wallet, security, socials }));
 
     if (shouldReject(security, wallet)) {
       const reason = security.verdict === "FAIL" ? security.flags[0] : wallet.flags.find((f) => f.startsWith("RED"));
@@ -292,7 +300,7 @@ async function analyzeToken(mint: string, pair: DexPair, mintRes: MintResult, ma
 
     let ai;
     try {
-      ai = await runAiAgents({ hunter, market, marketData, wallet, security, socials });
+      ai = await runAiAgents({ hunter, market, marketData, earlySignals, wallet, security, socials });
     } catch (e) {
       if (e instanceof AiGatewayError && (e.status === 402 || e.status === 403 || e.status === 401)) {
         await db.from("scanner_state").update({ paused_reason: `AI unavailable [${e.status}]: ${e.message}` }).eq("id", 1);
@@ -320,6 +328,7 @@ async function analyzeToken(mint: string, pair: DexPair, mintRes: MintResult, ma
       security: security.verdict,
       holdersVerified: wallet.verified,
       forensics,
+      earlySignals,
       dexPaid,
     });
     const approval = approvalDecision(score, security, wallet, marketData, curveVerified, Date.now());

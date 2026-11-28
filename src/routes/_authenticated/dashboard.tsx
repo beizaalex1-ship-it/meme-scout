@@ -317,7 +317,7 @@ function TokenRow({ t }: { t: Token }) {
           <p className="break-all font-mono text-xs text-muted-foreground">CA: {t.mint}</p>
           {t.verdict && <p><b>Verdict:</b> {t.verdict}</p>}
           {t.error && <p className="text-destructive">Error: {t.error}</p>}
-          {(["hunter", "market", "marketData", "approval", "social", "wallet", "security", "opportunity", "chief"] as const).map(
+          {(["hunter", "market", "marketData", "earlySignals", "approval", "social", "wallet", "security", "opportunity", "chief"] as const).map(
             (k) =>
               r[k] && (
                 <details key={k} className="rounded border border-border p-2">
@@ -336,6 +336,7 @@ const agentName = {
   hunter: "1 · Coin Hunter",
   market: "2 · Market Analyst",
   marketData: "Live market evidence",
+  earlySignals: "Early-detection signals",
   approval: "Approval checks",
   social: "3 · Social Intelligence",
   wallet: "4 · Wallet Investigator",
