@@ -4,7 +4,8 @@ import { formatAlert } from "./alert";
 import { AiGatewayError, runAiAgents } from "./ai.server";
 import { resetRpcUsage, rpcUsage, rpcBudget, setRpcBudget, fetchHolderPcts, type MintResult, fetchPairs, type DexPair, fetchDexPaid } from "./data.server";
 import {
-  adjustScoreForEvidence,
+  mandatorySafetyBlock,
+  scoreWithEvidence,
   analyzeMarket,
   analyzeSecurity,
   analyzeWallets,
@@ -15,13 +16,14 @@ import {
 } from "./rules";
 import { sendTelegram } from "./telegram.server";
 import { investigateWallets } from "./forensics.server";
-import { planCandidates } from "./optimizer";
+import { freshnessPriority, planCandidates } from "./optimizer";
 import { discoverLaunches, loadHeliusBudget, type DiscoveryResult } from "./discovery.server";
 import { affordableCoins, RESERVE_PER_COIN } from "./discovery";
 import { collectDueObservations, predictionMarket, recordPrediction } from "./outcomes.server";
 import { fetchOnchainBatch, fetchSolUsd, buildMarketData, attachActivity, toPairLike, type MarketData } from "./market.server";
 import { marketReadiness, UNANALYZED_LABEL } from "./onchain";
 import { approvalDecision } from "./approval";
+import { computeEarlySignals } from "./signals";
 
 export const DEFAULT_MAX_COINS_PER_RUN = 3;
 
@@ -53,7 +55,9 @@ export async function runScan(): Promise<string> {
     const found = disc.found;
     const { data: waiting } = await db.from("scanned_tokens").select("mint,created_at")
       .eq("status", "unanalyzed").gte("created_at", new Date(Date.now() - MAX_LAUNCH_AGE_MIN * 60_000).toISOString());
-    const queue = [...new Map([...found, ...(waiting ?? []).map((r) => ({ mint: r.mint, description: undefined }))].map((r) => [r.mint, r])).values()];
+    // Discovery entries come last so their launch times win over the waiting-row placeholder.
+    const queue = [...new Map([...(waiting ?? []).map((r) => ({ mint: r.mint, description: undefined, firstSeenMs: Date.parse(r.created_at) } as typeof found[number] & { firstSeenMs?: number })), ...found]
+      .map((r) => [r.mint, r])).values()];
     const inList = queue.length ? queue.map((f) => f.mint) : ["-"];
     const [{ data: known }, { data: knownPred }] = await Promise.all([
       db.from("scanned_tokens").select("mint,status").in("mint", inList),
@@ -82,8 +86,17 @@ export async function runScan(): Promise<string> {
       const mintRes: MintResult = oc?.mintRes ?? { ok: false, reason: "not returned" };
       // Dex cache is at most 30 seconds old: do not relabel its receipt as a fresh source read.
       const md = buildMarketData(oc, dex, new Date(Date.parse(dexAt) - 30_000).toISOString(), solUsd, mintRes.ok ? mintRes.info.supply : null);
+      if (!md.launchedAt.value && f.launchedAtMs && f.launchSource)
+        md.launchedAt = { value: new Date(f.launchedAtMs).toISOString(), source: f.launchSource, at: new Date().toISOString() };
       const pair = toPairLike(f.mint, oc, dex, md);
-      const quality = (dex?.txns?.["m5"]?.buys ?? 0) + (dex?.txns?.["m5"]?.sells ?? 0);
+      // Freshest coins with signs of life first; a waiting row's first-seen time stands in for an unknown launch time.
+      const firstSeen = "firstSeenMs" in f && typeof f.firstSeenMs === "number" ? f.firstSeenMs : null;
+      const quality = freshnessPriority({
+        launchedAtMs: md.launchedAt.value ? Date.parse(md.launchedAt.value) : firstSeen,
+        nowMs: Date.now(),
+        recentTxns: (dex?.txns?.["m5"]?.buys ?? 0) + (dex?.txns?.["m5"]?.sells ?? 0),
+        curvePct: md.bondingCurvePct.value,
+      });
       return { ...f, pair, mintRes, md, oc, dex, quality };
     });
     // Credits optimizer: one batched Helius request checks every candidate's mint, then only
@@ -215,17 +228,11 @@ async function analyzeToken(mint: string, pair: DexPair, mintRes: MintResult, ma
 
 
   try {
-    const t = pair.txns ?? {};
     const market = analyzeMarket({
       dexId: pair.dexId,
-      marketCapUsd: pair.marketCap ?? pair.fdv ?? null,
-      volumeM5: pair.volume?.["m5"] ?? 0,
-      volumeH1: pair.volume?.["h1"] ?? 0,
-      buysM5: t["m5"]?.buys ?? 0,
-      sellsM5: t["m5"]?.sells ?? 0,
-      buysH1: t["h1"]?.buys ?? 0,
-      sellsH1: t["h1"]?.sells ?? 0,
-      priceChangeH1: pair.priceChange?.["h1"] ?? null,
+      marketCapUsd: marketData.marketCapUsd.value,
+      bondingCurvePct: marketData.bondingCurvePct.value,
+      activity: marketData.activity,
     });
     const security = mintRes.ok
       ? analyzeSecurity({ ...mintRes.info, dexId: pair.dexId }, pair.dexId)
@@ -265,8 +272,14 @@ async function analyzeToken(mint: string, pair: DexPair, mintRes: MintResult, ma
       socials: pair.info?.socials?.map((s) => `${s.type}: ${s.url}`) ?? [],
     };
     // Keep 5-minute sampled activity separate from hour totals; no invented hour volume.
-    market.bondingCurvePct = marketData.bondingCurvePct.value ?? market.bondingCurvePct;
-    const reports: Record<string, Json> = JSON.parse(JSON.stringify({ hunter, market, marketData, wallet, security, socials }));
+    const earlySignals = computeEarlySignals({
+      activity: marketData.activity,
+      bondingCurvePct: marketData.bondingCurvePct.value,
+      launchedAtSec: hunter.mintTimestamp ? Math.floor(Date.parse(hunter.mintTimestamp) / 1000) : null,
+      forensics,
+      nowSec: Math.floor(Date.now() / 1000),
+    });
+    const reports: Record<string, Json> = JSON.parse(JSON.stringify({ hunter, market, marketData, earlySignals, wallet, security, socials }));
 
     if (shouldReject(security, wallet)) {
       const reason = security.verdict === "FAIL" ? security.flags[0] : wallet.flags.find((f) => f.startsWith("RED"));
@@ -278,9 +291,20 @@ async function analyzeToken(mint: string, pair: DexPair, mintRes: MintResult, ma
       return "rejected";
     }
 
+    const safetyBlock = mandatorySafetyBlock(security);
+    if (safetyBlock) {
+      const verdict = `NOT APPROVED: ${safetyBlock} — AI research skipped`;
+      reports["approval"] = { approved: false, reasons: [safetyBlock, ...security.flags.slice(0, 2)] } as unknown as Json;
+      await db.from("scanned_tokens")
+        .update({ status: "passed", score: null, verdict, reports, alert_text: null, updated_at: new Date().toISOString() })
+        .eq("mint", mint);
+      await freeze({ status: "passed", verdict, score: null, securityVerdict: security.verdict, walletRisk: wallet.risk, reports, extraMissing: ["Social and opportunity skipped (mandatory safety not verified)"] });
+      return "passed";
+    }
+
     let ai;
     try {
-      ai = await runAiAgents({ hunter, market, marketData, wallet, security, socials });
+      ai = await runAiAgents({ hunter, market, marketData, earlySignals, wallet, security, socials });
     } catch (e) {
       if (e instanceof AiGatewayError && (e.status === 402 || e.status === 403 || e.status === 401)) {
         await db.from("scanner_state").update({ paused_reason: `AI unavailable [${e.status}]: ${e.message}` }).eq("id", 1);
@@ -295,8 +319,8 @@ async function analyzeToken(mint: string, pair: DexPair, mintRes: MintResult, ma
     reports["chief"] = ai.chief as unknown as Json;
 
     const aiScore = ai.opportunity.score;
-    const score = adjustScoreForEvidence(aiScore, security, wallet);
-    reports["opportunity"] = { ...ai.opportunity, aiScore, score, cappedForMissingEvidence: score < aiScore } as unknown as Json;
+    const { score, adjustments } = scoreWithEvidence(aiScore, security, wallet);
+    reports["opportunity"] = { ...ai.opportunity, aiScore, score, adjustments, cappedForMissingEvidence: score < aiScore } as unknown as Json;
     const alertText = formatAlert({
       name: hunter.name ?? "Unknown",
       symbol: hunter.symbol ?? "?",
@@ -308,6 +332,7 @@ async function analyzeToken(mint: string, pair: DexPair, mintRes: MintResult, ma
       security: security.verdict,
       holdersVerified: wallet.verified,
       forensics,
+      earlySignals,
       dexPaid,
     });
     const approval = approvalDecision(score, security, wallet, marketData, curveVerified, Date.now());

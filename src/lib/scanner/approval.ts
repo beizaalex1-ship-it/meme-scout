@@ -1,7 +1,7 @@
 import { marketReadiness, type ActivitySummary, type Sourced } from "./onchain";
-import type { SecurityReport, WalletReport } from "./rules";
+import { ALERT_MIN_SCORE, type SecurityReport, type WalletReport } from "./rules";
 
-/** Delivery eligibility only; the opportunity scoring formula is unchanged. */
+/** Delivery eligibility: Telegram receives approved coins only. */
 export function approvalDecision(score: number, security: SecurityReport, wallet: WalletReport,
   market: { priceSol: Sourced<number>; priceUsd: Sourced<number>; activity: ActivitySummary | null; activityError?: string | null },
   curveVerified: boolean, nowMs: number) {
@@ -14,6 +14,6 @@ export function approvalDecision(score: number, security: SecurityReport, wallet
   if (wallet.forensics?.status !== "COMPLETE") reasons.push("Wallet checks incomplete");
   if (wallet.risk === "High Risk" || wallet.risk === "Unverified") reasons.push(`Wallet risk: ${wallet.risk}`);
   if (!market.activity?.sampleComplete) reasons.push("Trade window coverage incomplete");
-  if (!Number.isFinite(score) || score < 70) reasons.push("Below the existing strong-opportunity benchmark (70)");
+  if (!Number.isFinite(score) || score < ALERT_MIN_SCORE) reasons.push(`Below the strong-opportunity benchmark (${ALERT_MIN_SCORE})`);
   return { approved: reasons.length === 0, reasons };
 }
