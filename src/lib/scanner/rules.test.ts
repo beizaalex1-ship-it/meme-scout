@@ -176,3 +176,29 @@ describe("Helius credit summary", () => {
     expect(summarizeCredits([]).projected30d).toBeNull();
   });
 });
+
+import { MAYHEM_AGENT_OWNERS, mayhemShare } from "./rules";
+describe("Mayhem Mode filter", () => {
+  const agent = MAYHEM_AGENT_OWNERS[0]!;
+  const curve = bondingCurveAddress("Bi3APC9T3u3oGEUTxABXGM4tbUoAqXEkyQCtPCtjpump");
+  const wallet = "Bi3APC9T3u3oGEUTxABXGM4tbUoAqXEkyQCtPCtjpump";
+  const breakdown = (agentAmount: number) =>
+    computeHolderPcts(
+      [
+        { address: "curveAta", uiAmount: 1_000_000_000, owner: curve },
+        { address: "agentAta", uiAmount: agentAmount, owner: agent },
+        { address: "w", uiAmount: 5_000_000, owner: wallet },
+      ],
+      2_000_000_000,
+      [curve],
+      isProgramDerivedAddress,
+    );
+  it("detects the Mayhem agent holding about half the supply", () => {
+    expect(mayhemShare(breakdown(990_000_000))).toBe(49.5);
+  });
+  it("ignores coins without the agent, or where it holds only a small trading position", () => {
+    expect(mayhemShare(breakdown(0))).toBeNull();
+    expect(mayhemShare(breakdown(20_000_000))).toBeNull();
+    expect(mayhemShare(null)).toBeNull();
+  });
+});

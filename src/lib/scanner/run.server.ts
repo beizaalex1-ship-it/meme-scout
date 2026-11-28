@@ -7,6 +7,7 @@ import { alignScoreWithDecision, isAiAccountError } from "./ai-errors";
 import { resetRpcUsage, rpcUsage, rpcBudget, setRpcBudget, fetchHolderPcts, type MintResult, fetchPairs, type DexPair, fetchDexPaid } from "./data.server";
 import {
   mandatorySafetyBlock,
+  mayhemShare,
   scoreWithEvidence,
   analyzeMarket,
   analyzeSecurity,
@@ -255,6 +256,16 @@ async function analyzeToken(mint: string, pair: DexPair, mintRes: MintResult, ma
       : { ok: false as const, reason: "mint supply unknown" };
     // Cheap holder check first: verified high concentration rejects before ~30-credit forensics.
     if (holderRes.ok) {
+      // Mayhem Mode launches (an AI agent holds ~half the supply) are filtered out before forensics and research.
+      const mayhem = mayhemShare(holderRes.holders);
+      if (mayhem !== null) {
+        const verdict = `FILTERED: Mayhem Mode coin (AI agent holds ${mayhem}% of supply)`;
+        const wallet = analyzeWallets(holderRes.holders);
+        const filtered = JSON.parse(JSON.stringify({ hunter, market, marketData, wallet, security, filter: { type: "mayhem", agentPct: mayhem } }));
+        await db.from("scanned_tokens").update({ status: "rejected", verdict, reports: filtered, updated_at: new Date().toISOString() }).eq("mint", mint);
+        await freeze({ status: "rejected", verdict, score: null, securityVerdict: security.verdict, walletRisk: wallet.risk, reports: filtered, extraMissing: ["Wallet forensics, social and opportunity skipped (Mayhem Mode filter)"] });
+        return "holder_rejected";
+      }
       const quick = analyzeWallets(holderRes.holders);
       if (quick.risk === "High Risk") {
         await db

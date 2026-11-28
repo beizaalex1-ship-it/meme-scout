@@ -203,6 +203,23 @@ export type WalletReport = {
 
 export type HolderAccount = { address: string; uiAmount: number; owner: string | null };
 
+/**
+ * Program-owned account seen holding ~45-50% of supply across many unrelated Pump.fun launches
+ * (observed 2026-11-28). It matches Pump.fun's Mayhem Mode, where an AI trading agent receives an
+ * extra half of the supply to trade. Coins it holds are filtered out before costly checks.
+ */
+export const MAYHEM_AGENT_OWNERS = ["BwWK17cbHxwWBKZkUYvzxLcNQ1YVyaFezduWbtm2de6s"];
+/** Below this share the agent's position is treated as ordinary trading, not a Mayhem launch. */
+export const MAYHEM_MIN_PCT = 10;
+
+/** Share of supply held by the Mayhem agent, or null when it is not among the largest holders. */
+export function mayhemShare(h: HolderBreakdown | null): number | null {
+  const hit = h?.excludedHolders?.filter((x) => MAYHEM_AGENT_OWNERS.includes(x.owner)) ?? [];
+  if (!hit.length) return null;
+  const pct = Math.round(hit.reduce((t, x) => t + x.pct, 0) * 100) / 100;
+  return pct >= MAYHEM_MIN_PCT ? pct : null;
+}
+
 export type HolderBreakdown = {
   pcts: number[];
   excluded: number;
